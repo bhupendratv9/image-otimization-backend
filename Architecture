@@ -1,0 +1,209 @@
+https://images.tv9hindi.com/wp-content/uploads/2026/02/whatsapp-image-2026-02-26-at-10.58.04-am.jpeg?w=670&ar=16:9
+
+User Browser
+     ↓
+CloudFront CDN
+     ↓ (Miss)
+Optimized S3 Bucket
+     ↓ (Miss)
+Image Optimizer Service (Auto Scaled)
+     ↓
+Original S3 Bucket
+     ↓
+Store Optimized → Optimized S3
+     ↓
+Return to CDN
+
+
+
+User Browser
+     ↓
+CloudFront CDN
+     ↓ (Miss)
+Optimized S3 Bucket
+     ↓ (Miss)
+Image Optimizer Service (Auto Scaled)
+     ↓
+Store Optimized → Optimized S3
+     ↓
+Return to CDN
+
+User's Browser            CloudFront CDN          Optimized S3        Image Optimizer        Original S3
+       |                         |                      |                     |                    |
+       |  GET /opt/w-800/hash    |                      |                     |                    |
+       | ----------------------->|                      |                     |                    |
+       |                         |  Cache hit?          |                     |                    |
+       |                         |  --- No ---          |                     |                    |
+       |                         |  Check Optimized S3  |                     |                    |
+       |                         | -------------------->|                     |                    |
+       |                         |                      |  File exists?       |                    |
+       |                         |                      |  --- No ---         |                    |
+       |                         |                      |                     |                    |
+       |                         |  Trigger Optimizer   |                     |                    |
+       |                         | ------------------------------------------->|                   |
+       |                         |                      |                     |                    |
+       |                         |                      |                     |                    |
+       |                         |                      |                     |  Resize + WebP     |
+       |                         |                      |                     |                    |
+       |                         |                      |                     |  Store optimized   |
+       |                         |                      | <-------------------|                    |
+       |                         |                      |                    (Save to Optimized S3)|
+       |                         |  Get optimized file  |                     |                    |
+       |                         | <--------------------|                     |                    |
+       |                         |  CDN caches response |                     |                    |
+       |  Optimized Image        |                     |                      |                    |
+       | <-----------------------|                     |                      |                    |
+	   
+#################################################################3
+
+
+User's browser                    CDN                         Your server (API)
+      |                            |                                    |
+      |  GET /api/image?url=...     |                                   |
+      | -------------------------->|                                    |
+      |                            |  Cache hit?                        |
+      |                            |  --- No (first time) ---           |
+      |                            |  GET /api/image?url=...            |
+      |                            | ---------------------------------->|
+      |                            |                                    | fetch source image
+      |                            |                                    | resize, WebP
+      |                            |  Response (image bytes)            |
+      |                            | <----------------------------------|
+      |                            |  CDN caches this response          |
+      |  Response (image)          |                                    |
+      | <------------------------- |                                    |
+      |                            |                                    |
+      |  (Same URL again)          |                                    |
+      | -------------------------->|                                    |
+      |                            |  Cache hit? Yes                    |
+      |  Response (from cache)     |  (no request to your server)       |
+      | <------------------------- |                                    |
+	  
+	  ##################################
+	  
+	  User (browser/app)
+       |
+       |  Request: GET https://cdn.yoursite.com/api/image?url=...&size=...
+       v
+   ┌───────┐
+   |  CDN  |  ← First place the request hits
+   └───┬───┘
+       |
+       |  Has cached response for this URL (and User-Agent if Vary is used)?
+       |
+   ┌───┴───┐
+   |       |
+  YES     NO (cache miss)
+   |       |
+   |       v
+   |   ┌─────────────┐
+   |   | Node API    |  ← Your server (image optimization endpoint)
+   |   | (origin)    |
+   |   └──────┬──────┘
+   |          |
+   |          |  Fetch source image → resize → return image
+   |          v
+   |   ┌─────────────┐
+   |   | CDN caches  |  response, then serves it to user
+   |   └──────┬──────┘
+   |          |
+   v          v
+   └────> Response (image) to user
+   
+   
+ 
+ *webp({ quality: 85, effort: 0 }) 
+	effort: 0 = minimal CPU for WebP encoding.
+	Higher effort (e.g. 4–6) gives slightly smaller files but takes longer.
+	So the first (and every) optimization is faster.
+ *sharp.kernel.cubic 
+	Resize uses a relatively fast kernel.
+	Alternatives like Lanczos are slower; cubic is a good speed/quality tradeoff, so the first resize is faster.
+ *sequentialRead: true 
+	Tells Sharp to read the buffer sequentially instead of fully loading in a different way.
+	Can reduce memory and improve read/process speed on the first run.
+ *FETCH_TIMEOUT_MS 
+	Doesn’t make the first request faster, but avoids hanging forever on slow URLs, so the first request fails fast instead of stalling.
+	So: yes, the Sharp/WebP and resize settings (effort 0, cubic kernel, sequentialRead) do increase first-time performance for that image.
+	
+	
+	#Desugn  Spin and win
+	
+	            ┌──────────────┐
+                │     CDN      │
+                │ (Static JS)  │
+                └──────┬───────┘
+                       │
+                       ▼
+                ┌──────────────┐
+                │ Load Balancer│
+                └──────┬───────┘
+                       │
+        ┌──────────────┼──────────────┐
+        ▼              ▼              ▼
+  ┌──────────┐   ┌──────────┐   ┌──────────┐
+  │ Node API │   │ Node API │   │ Node API │
+  │ Instance │   │ Instance │   │ Instance │
+  └────┬─────┘   └────┬─────┘   └────┬─────┘
+       │               │               │
+       └───────────────┼───────────────┘
+                       │
+                 ┌──────────┐
+                 │  Redis   │  ← Fast atomic stock control
+                 └────┬─────┘
+                       │
+                 ┌──────────┐
+                 │  MySQL   │  ← Permanent records
+                 └──────────┘
+
+🏗 Updated Architecture (With Kafka)
+If your system is:
+	10k–100k concurrent users
+	Heavy analytics
+	Real-time events
+	Notification system
+	Fraud detection
+	Multiple services
+
+👉 Then Kafka or a queue is highly recommended.
+
+What Problem Does Kafka Solve?
+Use:
+	Apache Kafka
+		Kafka is NOT for stock decrement.
+	Kafka is for:
+		✔ Event streaming	
+		✔ Decoupling services
+		✔ Handling massive traffic spikes
+		✔ Asynchronous processing
+
+
+                CDN
+                 ↓
+           Load Balancer
+                 ↓
+        ┌─────────────────┐
+        │  Node.js API    │
+        └───────┬─────────┘
+                │
+        ┌───────▼─────────┐
+        │      Redis      │  (Atomic stock control)
+        └───────┬─────────┘
+                │
+        ┌───────▼─────────┐
+        │     Kafka       │  (Event queue)
+        └───────┬─────────┘
+                │
+      ┌─────────▼─────────┐
+      │ Spin Worker       │
+      │ (Consumer)        │
+      └─────────┬─────────┘
+                │
+              MySQL
+
+
+###################
+
+display: grid;
+grid-template-columns: 1fr 1fr 1fr;
+	test ? a:b

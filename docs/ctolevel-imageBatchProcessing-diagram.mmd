@@ -1,0 +1,61 @@
+flowchart TD
+    %% A) API layer
+    subgraph A[API imageBatchProcessing]
+        direction TB
+        A1[1. Client sends request with options] --> A2[2. Resolve jobId or generate new]
+        A2 --> A3[3. Create batchJobs entry status running and zero counters]
+        A3 --> A4[4. Start background worker fire and forget]
+        A4 --> A5[5. Return HTTP 202 with jobId and status started]
+    end
+
+    A5 --> Client[Client polls job status]
+
+    %% B) Background worker layer
+    subgraph B[Background worker imageModel getImageUrlsFromWp]
+        direction TB
+        B1[1. Validate processVariants true requires jobId and widths] --> B2[2. Choose storage S3 or local]
+        B2 --> B2A{S3 upload mode}
+        B2A -->|Yes| B2B[Create S3 head client and check outputs with HEAD]
+        B2A -->|No| B2C[Check outputs with local fs stat]
+        B2B --> B3{3. Snapshot enabled}
+        B2C --> B3
+        B3 -->|Yes| B4[Read max attachment id from wp_posts]
+        B3 -->|No| B6[No snapshot max id]
+
+        B4 --> P1[4. Keyset pagination loop by attachment id]
+        B6 --> P1
+
+        subgraph LOOP[LOOP keyset pagination]
+            direction TB
+            L1[Fetch wp_posts attachments page in chunkSize] --> L2{2. Effective rows present}
+            L2 -->|No| L9[Stop loop]
+            L2 -->|Yes| L3[3. Determine required widths per attachment]
+            L3 --> L4[4. If variant already done skip]
+            L4 --> L5[5. Fetch source image once per attachment]
+            L5 --> L6[6. Encode resize for each missing width and upload or save]
+            L6 --> L7[7. Update ClickHouse status for each variant done or fail]
+            L7 --> L8[8. Call onChunk so controller updates lastId and processedRows]
+        end
+
+        P1 --> LOOP
+        LOOP --> P2[5. Return summary totals chunks rows lastId and variantsDone variantsFail]
+    end
+
+    %% C) Job status updates
+    subgraph C[Job status updates]
+        direction TB
+        C1[Worker success sets batchJobs status completed and summary]
+        C2[Worker failure sets batchJobs status failed and error]
+        C3[Controller job entry is in memory only]
+        C4[Cleanup delete job entry after timeout]
+        C1 --> C4
+        C2 --> C4
+        C3
+    end
+
+    %% Connections
+    Client -->|poll| A
+    A5 --> C
+    P2 --> C1
+    B --> C
+

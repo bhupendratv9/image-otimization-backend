@@ -1,0 +1,56 @@
+flowchart TD
+    A[Start getImageUrlsFromWp options] --> B[Parse options chunk size max rows max chunks snapshot]
+    B --> C[Parse variants job id widths target format]
+    C --> D{Process variants enabled}
+
+    D -->|Yes| E[Validate job id and widths]
+    D -->|No| F[Skip variants validation]
+
+    E --> G[Select upload destination local or s3]
+    F --> G
+
+    G --> H{Snapshot enabled}
+    H -->|Yes| I[Fetch snapshot max id from wp posts]
+    H -->|No| J[No snapshot max id]
+
+    I --> K{Snapshot max id found}
+    K -->|No| Z[Return empty result]
+    K -->|Yes| L[Begin pagination by id]
+    J --> L
+
+    L --> M[Loop fetch wp attachments page in chunks]
+    M --> N{Any effective rows}
+    N -->|No| Y[Stop pagination loop]
+    N -->|Yes| O[Update totals last id and counts]
+
+    O --> P{Process variants enabled}
+
+    P -->|Yes| Q[Process variants for current chunk]
+    P -->|No| R{OnChunk handler set}
+
+    Q --> S[For each attachment fetch source once]
+    S --> T{Source fetch success}
+    T -->|No| U[Mark fail for widths in clickhouse]
+    T -->|Yes| V[Encode resize and upload or save per width]
+
+    U --> W{Upload destination}
+    V --> W
+    W -->|s3| X[Upload to s3 and mark done in clickhouse]
+    W -->|local| Y2[Save to public uploads and mark done in clickhouse]
+
+    R -->|Yes| AA[Call onChunk with effective rows]
+    R -->|No| AB[Accumulate rows in memory]
+
+    O --> C2{Chunk callback rules}
+    C2 -->|Variants and onChunk| AC[Call onChunk per chunk]
+    C2 -->|Non variants and no onChunk| AD[No chunk callback]
+
+    Y --> E2{Return result type}
+    AC --> E2
+    AA --> E2
+    AB --> E2
+
+    E2 -->|Yes variants| AE[Return summary totals variants done and fail]
+    E2 -->|No variants and onChunk| AF[Return chunk summary totals]
+    E2 -->|No variants and no onChunk| AG[Return accumulated rows]
+

@@ -1,0 +1,79 @@
+flowchart TD
+    A[Function getImageUrlsFromWp options] --> B[Parse options chunk size max rows max chunks snapshot flag]
+    B --> C[Parse process variants flag job id widths target format]
+    C --> D{Process variants enabled}
+    
+    D -->|Yes| E[Validate job id is present]
+    E --> F[Validate widths are present]
+    D -->|No| G[Skip variants validation]
+
+    G --> H[Determine upload destination local or s3]
+    E --> H
+    
+    H --> I{Upload destination is s3}
+    I -->|Yes| J[Create S3 head client for exists checks]
+    I -->|No| K[Use local fs checks for exists]
+    
+    K --> L[Initialize counters and accumulators]
+    J --> L
+    
+    L --> M{Snapshot enabled}
+    M -->|Yes| N[Fetch snapshot max id from wp posts]
+    M -->|No| O[Snapshot max id is null]
+    N --> P{Snapshot max id is null}
+    O --> P
+    P -->|Yes| Q[Return empty result or empty summary]
+    P -->|No| R[Start pagination loop by id]
+    
+    Q --> Z[End]
+    
+    R --> S[Fetch wp attachments page in fixed size chunks]
+    S --> T{Rows empty or not enough effective rows}
+    T -->|Yes| U[Break pagination loop]
+    T -->|No| V[Update totals chunk count total rows last id]
+    
+    V --> W{Process variants enabled}
+    W -->|Yes| X[Process variants for current chunk]
+    W -->|No| Y[Handle non variant mode]
+    
+    Y --> AA{onChunk handler set}
+    AA -->|Yes| AB[Call onChunk for effective rows]
+    AA -->|No| AC[Accumulate rows into memory array]
+    
+    X --> AD[For each chunk build attachment id list]
+    AD --> AE[Fetch latest variant statuses from clickhouse]
+    AE --> AF[For each attachment decide which widths need work]
+    
+    AF --> AG{Need work for any width}
+    AG -->|No| AH[Continue to next attachment]
+    AG -->|Yes| AI[Fetch source image once per attachment]
+    
+    AI --> AJ{Source image fetch success}
+    AJ -->|No| AK[Mark fail for each variant in clickhouse]
+    AJ -->|Yes| AL[For each variant run encode resize and upload]
+    
+    AK --> AM[Increment variants fail counter]
+    AM --> AN[Continue remaining attachments]
+    
+    AL --> AO[Insert processing status in clickhouse]
+    AO --> AP[Encode resize to target format and quality]
+    AP --> AQ{Upload destination is s3}
+    AQ -->|Yes| AR[Upload optimized buffer to s3]
+    AQ -->|No| AS[Save optimized buffer to public uploads]
+    AR --> AT[Insert done status in clickhouse]
+    AS --> AT
+    AT --> AU[Increment variants done counter]
+    AU --> AN[Continue remaining attachments]
+    
+    X --> W2[If variants mode and onChunk set call onChunk for chunk]
+    
+    U --> V2{Process variants enabled}
+    V2 -->|Yes| V3[Return summary totals last id variants done variants fail]
+    V2 -->|No| V4{onChunk handler set}
+    
+    V4 -->|Yes| V5[Return chunk summary totals last id]
+    V4 -->|No| V6[Return accumulated rows array]
+    
+    V3 --> Z
+    V5 --> Z
+    V6 --> Z

@@ -1,0 +1,36 @@
+flowchart TD
+    A[Call getImageUrlsFromWp with options] --> B[Parse options]
+    B --> C{Process variants enabled}
+
+    C -->|Yes| D[Require job id and widths]
+    C -->|No| E[Skip variant processing]
+
+    D --> F[Select upload destination local or s3]
+    E --> F
+
+    F --> G[Optional snapshot max id]
+    G --> H[Paginate wp attachments by id in chunks]
+    H --> I{Effective rows present}
+    I -->|No| Z[Stop loop]
+    I -->|Yes| J[Process current chunk]
+
+    J --> K{Variants enabled}
+    K -->|Yes| L[For each attachment fetch source once]
+    L --> M[For each width encode resize and upload or save]
+    K -->|No| N[Only fetch rows for output]
+
+    N --> O{OnChunk handler present}
+    M --> O
+
+    O -->|Yes| P[Call onChunk for this chunk]
+    O -->|No| Q[Accumulate rows in memory]
+
+    P --> R[Return summary or handle completion]
+    Q --> R
+
+    R --> S{Variants enabled}
+    S -->|Yes| T[Return total chunks total rows last id variants done variants fail]
+    S -->|No| U{OnChunk handler present}
+    U -->|Yes| V[Return totals for chunks last id]
+    U -->|No| W[Return accumulated wp rows]
+

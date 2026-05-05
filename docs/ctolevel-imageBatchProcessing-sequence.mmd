@@ -1,0 +1,41 @@
+sequenceDiagram
+    autonumber
+    actor Client
+    participant Controller as uploadController.imageBatchProcessing
+    participant Jobs as batchJobs Map
+    participant Worker as Background worker async job
+    participant Model as imageModel.getImageUrlsFromWp
+    participant WP as WordPress DB wp_posts
+    participant CH as ClickHouse image jobs table
+    participant Sharp as Sharp resize encode
+    participant Store as Storage output
+
+    Client->>Controller: POST imageBatchProcessing
+    Controller->>Controller: parse params and normalize
+    Controller->>Jobs: set jobId status running and counters
+    Controller->>Worker: start fire and forget worker
+    Controller-->>Client: HTTP 202 accepted with jobId and started
+
+    Worker->>Model: getImageUrlsFromWp with process variants
+    Model->>CH: read latest variant status per attachment and width
+    Model->>WP: fetch attachments pages in chunks
+
+    loop per chunk
+        Model->>CH: for each attachment decide which widths need work
+        Model->>Model: fetch source image for attachment once
+        Model->>Sharp: resize encode to target format per width
+        Sharp->>Store: upload to s3 or save locally
+        Model->>CH: insert done or fail for each variant
+        Model-->>Model: update internal counters
+    end
+
+    alt variants processed successfully
+        Model-->>Worker: return summary totals
+        Worker->>Jobs: set job status completed and summary
+    else variants failed
+        Model-->>Worker: throw error
+        Worker->>Jobs: set job status failed and error message
+    end
+
+    Worker->>Jobs: schedule delete of job entry after timeout
+

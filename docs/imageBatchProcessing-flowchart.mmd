@@ -1,0 +1,36 @@
+flowchart TD
+    %% Request response path
+    C[Client] -->|POST imageBatchProcessing| UC[uploadController.imageBatchProcessing]
+    UC --> P[Parse request body]
+    P --> J[Resolve jobId]
+    J --> M[(batchJobs Map)]
+    M -->|set status running| M
+    UC -->|Start background worker| W[Background worker IIFE]
+    UC -->|HTTP 202 accepted started| C
+
+    %% Background worker success failure branches
+    W --> F[Resolve targetFormat]
+    F --> WD[Resolve widths]
+    WD --> V{Widths present}
+
+    V -->|No| E[Throw widths required error]
+    E --> X[Catch worker error]
+    X --> M
+    M -->|update status failed finishedAt error| M
+    X --> T2[Delete failed job after 10 minutes]
+    T2 --> M
+
+    V -->|Yes| IM[Call imageModel getImageUrlsFromWp]
+    IM --> OC[onChunk callback]
+    OC --> M
+    M -->|update lastId processedRows| M
+
+    IM --> R{Model call success}
+    R -->|Yes| S[Build summary]
+    S --> M
+    M -->|update status completed finishedAt summary| M
+    S --> T1[Delete completed job after 10 minutes]
+    T1 --> M
+
+    R -->|No| X
+

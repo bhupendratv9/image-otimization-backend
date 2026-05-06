@@ -4,11 +4,12 @@
  * You can configure allowed values here or load from ENV/config if needed.
  * @returns {number[]}
  */
+import crypto from 'node:crypto';
+
 export function getAllowedWidths() {
   // Default allowed widths. Update as needed.  You can configure allowed values here or load from ENV/config if needed.
   //return [96,768,640,150,1024,300,200,1200];
   return [200,300,1280];
-
   // 1280 (1000 - 13000),300 { 50 - 300 },640 { 301 - 600}
 }
 
@@ -55,4 +56,42 @@ export function formatLocalDateTime(date) {
     ':',
     pad2(d.getSeconds()),
   ].join('');
+}
+
+// --- Common request/utility helpers (controller-safe) ---
+
+export function createBatchJobId() {
+  // ClickHouse schema expects UUID, so use a real UUID.
+  return crypto.randomUUID();
+}
+
+export function decodeMaybeEncodedUrl(url) {
+  if (typeof url !== 'string') return url;
+  if (url.includes('%3A') === false && url.includes('%2F') === false) return url;
+  try {
+    return decodeURIComponent(url);
+  } catch {
+    return url;
+  }
+}
+
+export function resolveRequestedSize(imageUrl, sizeParam) {
+  const explicit = sizeParam != null ? Number(sizeParam) : null;
+  if (explicit != null && !Number.isNaN(explicit)) return explicit;
+
+  try {
+    const u = new URL(imageUrl);
+    const w = u.searchParams.get('w') || u.searchParams.get('width');
+    const n = w ? Number(w) : Number.NaN;
+    return Number.isFinite(n) ? n : 800;
+  } catch {
+    return 800;
+  }
+}
+
+export function capSizeForMobile(size, userAgent) {
+  const ua = String(userAgent || '').toLowerCase();
+  const isMobile = /mobile|android|iphone|ipod|ipad|webos|blackberry|iemobile|opera mini/i.test(ua);
+  if (!isMobile) return size;
+  return Math.min(480, size);
 }

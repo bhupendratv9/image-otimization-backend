@@ -2,7 +2,7 @@
  * Utils: Image optimizer helpers
  * Cache, concurrency limit, in-flight coalescing, and fetch agent for on-the-fly optimization
  */
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import { Agent } from 'undici';
 

@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 import {
   cacheKey,
   getCached,
@@ -12,7 +12,7 @@ import {
   fetchAgent,
   FETCH_TIMEOUT_MS,
 } from '../utils/optimizerHelper.js';
-import fs from 'fs/promises';
+import fs from 'node:fs/promises';
 import {
   S3Client,
   PutObjectCommand,
@@ -25,8 +25,8 @@ import clickhouseClient from '../config/clickhouseClient.js';
 import { formatLocalDateTime } from '../utils/commonHelper.js';
 
 const CLICKHOUSE_DB = process.env.CLICKHOUSE_DATABASE || 'metrics';
-const CLICKHOUSE_IMAGE_JOBS_TABLE = 'image_jobs_v2';
-const CLICKHOUSE_IMAGE_STORE_TABLE = 'image_store';
+const CLICKHOUSE_IMAGE_JOBS_TABLE = 'image_jobs_v3';
+const CLICKHOUSE_IMAGE_STORE_TABLE = 'image_store_v3';
 
 function truncateError(msg, maxLen = 2000) {
   if (!msg) return '';
@@ -502,6 +502,10 @@ class ImageModel {
     const maxRows = options.maxRows == null ? null : (Number(options.maxRows) > 0 ? Math.floor(Number(options.maxRows)) : null);
     const maxChunks = options.maxChunks == null ? null : (Number(options.maxChunks) > 0 ? Math.floor(Number(options.maxChunks)) : null);
     const snapshot = options.snapshot === true;
+    const startAfterId = options.startAfterId == null ? 0 : Number(options.startAfterId);
+    const shouldStop = typeof options.shouldStop === 'function' ? options.shouldStop : null;
+    const attachmentConcurrencyRaw = options.attachmentConcurrency ?? process.env.BATCH_ATTACHMENT_CONCURRENCY ?? 3;
+    const attachmentConcurrency = Math.max(1, Number(attachmentConcurrencyRaw) || 1);
 
     const processVariants = options.processVariants === true;
     const jobId = typeof options.jobId === 'string' && options.jobId ? options.jobId : null;
@@ -518,7 +522,7 @@ class ImageModel {
     const isS3 = uploadDest === 's3';
 
     const accumulated = onChunk ? null : [];
-    let lastId = 0;
+    let lastId = Number.isFinite(startAfterId) && startAfterId > 0 ? Math.floor(startAfterId) : 0;
     let totalChunks = 0;
     let totalRows = 0;
     let snapshotMaxId = null;
@@ -595,7 +599,6 @@ class ImageModel {
         if (ext === 'jpg' || ext === 'jpeg') return 'jpeg';
         if (ext === 'webp') return 'webp';
         if (ext === 'avif') return 'avif';
-        if (ext === 'avif') return 'avif';
         return ext;
       } catch {
         console.log('error in resolveSourceFormatFromWpRow fallback to webp');
@@ -623,11 +626,12 @@ class ImageModel {
         baseName = s.replace(/\.[^/.]+$/, '').trim() || baseName;
       }
 
-      const imageConcat =
-        width === 200 ? 'small' :
-        width === 300 ? 'medium' :
-        width === 1280 ? 'large' :
-        `${width}`;
+      const widthLabelByWidth = {
+        200: 'small',
+        300: 'medium',
+        1280: 'large',
+      };
+      const imageConcat = widthLabelByWidth[width] ?? String(width);
 
       const ext = normalizeFormat(outputFormat); // webp/avif/png/jpeg
       const filename = `${baseName.toLowerCase()}-${imageConcat}.${ext}`;
@@ -661,7 +665,7 @@ class ImageModel {
         await fs.stat(localPath);
         return true;
       } catch (err) {
-        if (err && err.code === 'ENOENT') return false;
+        if (err?.code === 'ENOENT') return false;
         throw err;
       }
     };
@@ -710,8 +714,8 @@ class ImageModel {
 
     const fetchLatestStatuses = async (attachmentIds) => {
       if (!attachmentIds.length) return new Map();
-      const attachmentIdsSql = attachmentIds.map((id) => Number(id)).join(',');
-      const widthsSql = widths.map((w) => Number(w)).join(',');
+      const attachmentIdsSql = attachmentIds.map(Number).join(',');
+      const widthsSql = widths.map(Number).join(',');
 
       const statusQuery = `
         SELECT
@@ -769,8 +773,12 @@ class ImageModel {
       const attachmentIds = effectiveRows.map((r) => r.ID);
       const latestStatusMap = await fetchLatestStatuses(attachmentIds);
 
-      // Process each attachment, fetching source bytes once per attachment.
-      for (const row of effectiveRows) {
+      const processOneAttachment = async (row) => {
+        if (shouldStop) {
+          const stop = await shouldStop();
+          if (stop) return;
+        }
+
         const attachmentId = row.ID;
         const guid = row.guid;
         const outputFormatForAttachment = targetFormatMode === 'source'
@@ -807,7 +815,7 @@ class ImageModel {
           });
         }
 
-        if (!variantWork.length) continue;
+        if (!variantWork.length) return;
 
         // Fetch the original source image once.
         let sourceBuffer = null;
@@ -825,7 +833,7 @@ class ImageModel {
             });
             variantsFail += 1;
           }
-          continue;
+          return;
         }
 
         for (const w of variantWork) {
@@ -868,7 +876,26 @@ class ImageModel {
             variantsFail += 1;
           }
         }
+      };
+
+      // Bounded concurrency across attachments (backpressure).
+      // This keeps CPU/memory/network stable for very large batches (e.g. 5 lakh).
+      const running = new Set();
+      for (const row of effectiveRows) {
+        const p = processOneAttachment(row)
+          .catch((err) => {
+            // Keep chunk processing resilient: record failures per variant inside processOneAttachment.
+            // If something unexpected bubbles up, log and continue.
+            console.error('processOneAttachment unexpected error:', err?.message || err);
+          })
+          .finally(() => running.delete(p));
+        running.add(p);
+
+        if (running.size >= attachmentConcurrency) {
+          await Promise.race(running);
+        }
       }
+      await Promise.all(running);
     };
 
     // Snapshot consistency: prevents "moving target" if new attachments are inserted while we paginate.
@@ -877,15 +904,22 @@ class ImageModel {
         'SELECT MAX(ID) AS maxId FROM wp_posts WHERE post_type = ?',
         ['attachment'],
       );
-      snapshotMaxId = rows?.[0]?.maxId != null ? Number(rows[0].maxId) : null;
-      if (snapshotMaxId == null) {
+      const maxId = rows?.[0]?.maxId;
+      if (maxId === null || maxId === undefined) {
+        snapshotMaxId = null;
         return onChunk
           ? { totalChunks: 0, totalRows: 0, lastId: 0, snapshotMaxId: null }
           : [];
       }
+      snapshotMaxId = Number(maxId);
     }
 
     while (true) {
+      if (shouldStop) {
+        const stop = await shouldStop();
+        if (stop) break;
+      }
+
       const rows = await fetchWpAttachmentsPage({ lastId, chunkSize, snapshotMaxId });
       if (!rows?.length) break;
 
@@ -902,13 +936,11 @@ class ImageModel {
 
       if (processVariants) {
         await processVariantsChunk(effectiveRows);
+      } else if (onChunk) {
+        await onChunk(effectiveRows, { chunkIndex: totalChunks - 1, lastId, totalRows });
       } else {
-        if (onChunk) {
-          await onChunk(effectiveRows, { chunkIndex: totalChunks - 1, lastId, totalRows });
-        } else {
-          accumulated.push(...effectiveRows);
-        }
-      }
+        accumulated.push(...effectiveRows);
+    }
 
       if (processVariants && onChunk) {
         await onChunk(effectiveRows, { chunkIndex: totalChunks - 1, lastId, totalRows });

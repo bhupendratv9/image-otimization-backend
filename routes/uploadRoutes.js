@@ -17,4 +17,8 @@ router.post('/upload', upload.single('imgfile'), uploadController.uploadImage.bi
 // Image batch processing: POST processes a batch of images
 router.post('/image-batch-processing', uploadController.imageBatchProcessing.bind(uploadController));
 
+// Batch job status + soft-cancel
+router.get('/image-batch-processing/:jobId/status', uploadController.getBatchJobStatus.bind(uploadController));
+router.post('/image-batch-processing/:jobId/cancel', uploadController.cancelBatchJob.bind(uploadController));
+
 export default router;

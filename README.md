@@ -169,7 +169,6 @@ Request body (all options)
 
 
 #############
-
 {
   "jobId": "PUT-YOUR-JOBID-HERE",
   "chunkSize": 11,
@@ -179,3 +178,9 @@ Request body (all options)
   "widths": [200, 300, 1280],
   "attachmentConcurrency": 2
 }
+
+### Query
+SELECT COUNT(DISTINCT attachmentId)
+FROM metrics.image_jobs_v3
+WHERE status = 'done';
+

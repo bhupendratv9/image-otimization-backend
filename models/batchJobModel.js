@@ -21,6 +21,7 @@ function normalizeJobRow(row) {
 }
 
 class BatchJobModel {
+  
   async getLatest(jobId) {
     const q = `
       SELECT
